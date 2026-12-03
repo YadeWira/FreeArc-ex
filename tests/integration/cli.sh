@@ -70,12 +70,18 @@ printf 'hola\n' > src/sub/notas.dat
 "$arc_ex" a e9.arc src -mlzma -ep9 >/dev/null
 "$arc_ex" lb e9.arc | tr -d '\r' | grep -qx 'notas.dat' || { echo "FAIL: -ep9"; exit 1; }
 
-# -ma: without a name match, a text file is classified as text; -ma- disables it.
-"$arc_ex" a ma.arc src -m4 >/dev/null
-"$arc_ex" lt ma.arc | grep '^  pos=' | grep -q 'ppmd' || {
-    echo "FAIL: -ma did not detect the text file"; exit 1; }
-"$arc_ex" a ma0.arc src -m4 -ma- >/dev/null
-if "$arc_ex" lt ma0.arc | grep '^  pos=' | grep -q 'ppmd'; then
+# -ma: content detection, as arc.exe 0.67.1 does it. Random data in a file
+# whose name says nothing is detected as already compressed and gets the
+# $compressed chain (rep+tor); -ma- turns detection off, so it stays with the
+# default chain. -mt1 fixes the cpu-dependent choices (checked against arc.exe).
+mkdir -p ma_src
+head -c 20000 /dev/urandom >ma_src/random.dat
+for i in $(seq 1 400); do echo "line $i of some ordinary text"; done >ma_src/notes.dat
+"$arc_ex" a ma.arc ma_src -m4 -mt1 >/dev/null
+"$arc_ex" lt ma.arc | grep '^  pos=' | grep -q 'rep:[0-9a-z]*+tor:' || {
+    echo "FAIL: -ma did not detect the random file as compressed"; exit 1; }
+"$arc_ex" a ma0.arc ma_src -m4 -mt1 -ma- >/dev/null
+if "$arc_ex" lt ma0.arc | grep '^  pos=' | grep -q '+tor:'; then
     echo "FAIL: -ma- still applied content detection"
     exit 1
 fi

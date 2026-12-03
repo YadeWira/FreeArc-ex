@@ -1,3 +1,16 @@
+# Shell tests run arc-ex as a plain command. A cross-built binary goes through
+# the toolchain's emulator (wine for mingw; binfmt may not be set up for it).
+if(CMAKE_CROSSCOMPILING_EMULATOR AND TARGET arc-ex)
+    list(JOIN CMAKE_CROSSCOMPILING_EMULATOR " " FA_EMULATOR_CMD)
+    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/arc-ex-run
+         CONTENT "#!/bin/sh\nexec ${FA_EMULATOR_CMD} \"$<TARGET_FILE:arc-ex>\" \"$@\"\n"
+         FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                          WORLD_READ WORLD_EXECUTE)
+    set(FA_ARC_EX ${CMAKE_CURRENT_BINARY_DIR}/arc-ex-run)
+else()
+    set(FA_ARC_EX $<TARGET_FILE:arc-ex>)
+endif()
+
 add_executable(crc32_test unit/crc32_test.cpp)
 target_link_libraries(crc32_test PRIVATE fa::core)
 add_test(NAME crc32 COMMAND crc32_test)
@@ -29,7 +42,7 @@ foreach(fixture m0 lzma lzmadir)
     add_test(NAME test_${fixture} COMMAND arc-ex t ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${fixture}.arc)
     add_test(NAME extract_${fixture}
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/extract.sh
-                     $<TARGET_FILE:arc-ex>
+                     ${FA_ARC_EX}
                      ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${fixture}.arc
                      ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/src.sha256)
 endforeach()
@@ -41,7 +54,7 @@ add_test(NAME chain_decode COMMAND arc-ex t ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
 foreach(method 0 lzma rep+lzma 4x4+lzma ppmd:8:32mb)
     add_test(NAME create_${method}
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/create.sh
-                     $<TARGET_FILE:arc-ex> ${method})
+                     ${FA_ARC_EX} ${method})
 endforeach()
 
 # Differential test against the original binary, when wine and the oracle are
@@ -52,7 +65,7 @@ if(FA_WINE AND EXISTS "${FA_ARC_ORACLE_DEFAULT}")
     foreach(method 0 lzma rep+lzma 4x4+lzma ppmd:8:32mb)
         add_test(NAME oracle_reads_ours_${method}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/oracle.sh
-                         $<TARGET_FILE:arc-ex> ${FA_ARC_ORACLE_DEFAULT}
+                         ${FA_ARC_EX} ${FA_ARC_ORACLE_DEFAULT}
                          ${FA_WINE} ${method})
     endforeach()
 endif()
@@ -66,17 +79,17 @@ set_tests_properties(preset PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME ppmd_decode COMMAND arc-ex t ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/oracle-ppmd.arc)
 add_test(NAME create_ppmd
          COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/create.sh
-                 $<TARGET_FILE:arc-ex> ppmd:8:32mb)
+                 ${FA_ARC_EX} ppmd:8:32mb)
 
 # LZ4 is still pending its 1.10 update: creation must fail cleanly.
 add_test(NAME lz4_rejected
          COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/expect_unsupported.sh
-                 $<TARGET_FILE:arc-ex> lz4)
+                 ${FA_ARC_EX} lz4)
 
 foreach(method lzma rep+lzma)
     add_test(NAME update_${method}
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/update.sh
-                     $<TARGET_FILE:arc-ex> ${method})
+                     ${FA_ARC_EX} ${method})
 endforeach()
 
 find_program(FA_WINE_SOLID NAMES wine)
@@ -84,46 +97,58 @@ set(FA_ARC_ORACLE_SOLID "/mnt/IA_LAB/agentes/arc/bin/Arc.exe")
 if(FA_WINE_SOLID AND EXISTS "${FA_ARC_ORACLE_SOLID}")
     add_test(NAME solid_blocks
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/solid.sh
-                     $<TARGET_FILE:arc-ex> ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
+                     ${FA_ARC_EX} ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
 else()
     add_test(NAME solid_blocks
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/solid.sh
-                     $<TARGET_FILE:arc-ex>)
+                     ${FA_ARC_EX})
 endif()
 
 add_test(NAME block_reuse
-         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/reuse.sh $<TARGET_FILE:arc-ex>)
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/reuse.sh ${FA_ARC_EX})
 
 if(FA_WINE_SOLID AND EXISTS "${FA_ARC_ORACLE_SOLID}")
     add_test(NAME crypt
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/crypt.sh
-                     $<TARGET_FILE:arc-ex> ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
+                     ${FA_ARC_EX} ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
 else()
     add_test(NAME crypt
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/crypt.sh $<TARGET_FILE:arc-ex>)
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/crypt.sh ${FA_ARC_EX})
 endif()
 
 if(FA_WINE_SOLID AND EXISTS "${FA_ARC_ORACLE_SOLID}")
     add_test(NAME recovery
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/recovery.sh
-                     $<TARGET_FILE:arc-ex> ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
+                     ${FA_ARC_EX} ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
 else()
     add_test(NAME recovery
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/recovery.sh $<TARGET_FILE:arc-ex>)
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/recovery.sh ${FA_ARC_EX})
 endif()
 
 add_test(NAME cli_features
-         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/cli.sh $<TARGET_FILE:arc-ex>)
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/cli.sh ${FA_ARC_EX})
 
 add_test(NAME lua_events
-         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/lua.sh $<TARGET_FILE:arc-ex>)
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/lua.sh ${FA_ARC_EX})
 
 if(FA_WINE_SOLID AND EXISTS "${FA_ARC_ORACLE_SOLID}")
     add_test(NAME update_parity
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/update_parity.sh
-                     $<TARGET_FILE:arc-ex> ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
+                     ${FA_ARC_EX} ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
 endif()
 
 # COMPAT #1: a failed update keeps the original archive intact.
 add_test(NAME atomic_update
-         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/atomic_update.sh $<TARGET_FILE:arc-ex>)
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/atomic_update.sh ${FA_ARC_EX})
+if(WIN32)
+    set_tests_properties(atomic_update PROPERTIES ENVIRONMENT FA_TARGET_WINDOWS=1)
+endif()
+
+# Presets resolve, detect file types and form solid blocks as arc.exe 0.67.1
+# does: same blocks and method chains for every level, per file type.
+if(FA_WINE AND EXISTS "${FA_ARC_ORACLE_DEFAULT}")
+    add_test(NAME preset_parity
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/preset_parity.sh
+                     ${FA_ARC_EX} ${FA_ARC_ORACLE_DEFAULT} ${FA_WINE}
+                     ${PROJECT_SOURCE_DIR}/data/arc.groups)
+endif()

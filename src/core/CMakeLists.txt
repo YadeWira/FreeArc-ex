@@ -14,6 +14,7 @@ add_library(fa_core STATIC
     src/ops.cpp
     src/lua.cpp
     src/preset.cpp
+    src/detect.cpp
 )
 
 target_include_directories(fa_core PUBLIC include)

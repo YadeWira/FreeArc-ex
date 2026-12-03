@@ -80,12 +80,21 @@ as each fix lands with its test.
   rejected on all architectures; the 1.10 decoder comes with the library update.
   Everything else, including `ppmd` on 64-bit (32-bit heap layout emulated), is
   supported and verified against `arc.exe`.
-- **Presets**: `-m0`..`-m9` resolve through FreeArc's own definition table
-  (built-in, or `arc.ini` if present) and the file classes in `arc.groups`;
-  files are grouped into one solid block per resolved method and dictionaries are
-  limited to the block size. Binary presets work end to end. **Text presets
-  (4t/5t and above) are blocked by PPMd**, so a tree with `.txt` files currently
-  stops with a clear error instead of writing a wrong archive.
+- **Presets**: `-m0`..`-m9` (and `x` variants, `-m$type=`, `-mt`, `-ma`)
+  resolve as `Compression.hs`'s `decode_method` does: `arc.ini` methods ahead
+  of the verbatim built-in table, specific lines before `#` lines, `(a|b||d)`
+  alternatives chosen by the cpu count (`-mt`, default: hardware threads).
+  Files are typed by `arc.groups` and then by FreeArc's content detection
+  (`$text`, `$compressed`, `$wav`, `$bmp`; level from `-ma` or the preset digit),
+  sorted `gerpn` and cut into solid blocks per method and codec block size.
+  Block lists and method chains match `arc.exe` for every level
+  (`tests/integration/preset_parity.sh`), on a 55-file corpus sample (sizes
+  within 0.1%) and on real Windows 10. `arc.groups`/`arc*.ini` are looked up
+  where FreeArc looks: `%APPDATA%\FreeArc` or `~/.FreeArc`, then the exe's
+  folder (Windows) or `/etc/FreeArc`; `-cfg-` disables them.
+- **Known gap: wildcards in `a`/`u`**: file arguments are taken literally, so
+  `arc-ex a x.arc *` works where the shell expands `*` (Linux) but fails on
+  Windows (`cannot stat '*'`), where `arc.exe` expands masks itself. Pending.
 - **Solid blocks**: `-s` (all together), `-s-` (one file per block), `-s<N>f`
   (by count), `-s<SIZE>` (`k`/`m`/`g`), `-se` (by extension) and combinations
   such as `-se10f1m`. Directories always go to their own storing block, as the

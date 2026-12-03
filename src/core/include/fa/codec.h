@@ -28,6 +28,21 @@ bool codec_compress(const std::string& method, const std::uint8_t* input, std::s
 // real blocks on both.
 bool codec_method_supported(const std::string& method);
 
+// The canonical text of a method chain. With `purify`, compression-only hints
+// are dropped ("rep:96mb:256:c256" -> "rep:96mb:256"): that is the form the
+// original stores in the archive (CompressionLibrary.cpp, CompressWithHeader).
+std::string codec_canonize(const std::string& method, bool purify = false);
+
+// True for a single-stage method the original treats as "very fast" (it then
+// skips sorting the files of a solid archive).
+bool codec_is_very_fast(const std::string& method);
+
+// "nosolid?": a stage that must not mix files in one block (tta, mm).
+bool codec_is_non_solid(const std::string& stage);
+
+// The block size of a block-sorting stage (dict, grzip, lzp); 0 for others.
+std::uint64_t codec_block_size(const std::string& stage);
+
 // Shrinks the dictionaries in a method chain to `dict` bytes, the way the
 // original limits them to the block size ("rep:96m+..." -> "rep:10kb+...").
 bool codec_limit_dictionary(const std::string& method, std::uint64_t dict, std::string& output,

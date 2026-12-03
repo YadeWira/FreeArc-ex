@@ -42,10 +42,12 @@
 #define LZP_RunFlag      0xF3
 #define LZP_XorFlag      (uint8)(0xFF^LZP_RunFlag)
 
+/* FreeArc-ex: the table holds pointers, so its entries are sizeof(uint8 *)
+   (the original used sizeof(uint32) and overflowed it on 64-bit). */
 #define LZP_AllocHashTable()                                          \
-  uint8 ** Contexts=(uint8 **)BigAlloc((LZP_HT_Size+1)*sizeof(uint32)); \
+  uint8 ** Contexts=(uint8 **)BigAlloc((LZP_HT_Size+1)*sizeof(uint8 *)); \
   if (Contexts==NULL) return (GRZ_NOT_ENOUGH_MEMORY);                 \
-  memset(Contexts,0,(LZP_HT_Size+1)*sizeof(uint32));
+  memset(Contexts,0,(LZP_HT_Size+1)*sizeof(uint8 *));
 
 #define LZP_FreeHashTable() BigFree(Contexts);
 

@@ -38,13 +38,22 @@ set -e
 leftover=$(find . -maxdepth 1 -name '*.fa-ex-*.tmp' | wc -l)
 [ "$leftover" -eq 0 ] || { echo "FAIL: temporary file left behind"; ls -la; exit 1; }
 
-# A successful update replaces the archive, keeping its permission bits.
+# A successful update replaces the archive, keeping its permission bits
+# (POSIX builds only: a Windows build under wine has no Unix modes to keep).
 chmod 640 old.arc
 "$arc_ex" u old.arc src -m0 >/dev/null
-[ "$(stat -c %a old.arc)" = "640" ] || { echo "FAIL: permissions not kept: $(stat -c %a old.arc)"; exit 1; }
+if [ -z "${FA_TARGET_WINDOWS:-}" ]; then
+    [ "$(stat -c %a old.arc)" = "640" ] || { echo "FAIL: permissions not kept: $(stat -c %a old.arc)"; exit 1; }
+fi
 "$arc_ex" lb old.arc | tr -d '\r' | grep -qx 'src/big.bin' || { echo "FAIL: update did not add big.bin"; exit 1; }
 
-# Updating through a symlink rewrites the target and keeps the link.
+# Updating through a symlink rewrites the target and keeps the link. Wine shows
+# Unix symlinks as plain files, so a Windows build is checked on real Windows
+# (mklink) instead.
+if [ -n "${FA_TARGET_WINDOWS:-}" ]; then
+    echo "atomic update OK (symlink case skipped under wine)"
+    exit 0
+fi
 mv old.arc real.arc
 ln -s real.arc link.arc
 printf 'new file\n' >src/extra.txt

@@ -1,9 +1,13 @@
+#include <algorithm>
+#include <cctype>
 #include <csignal>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,6 +47,113 @@ extern "C" void on_signal(int sig)
     std::raise(sig);
 }
 #endif
+
+// The program's own directory.
+std::filesystem::path exe_dir()
+{
+#ifdef _WIN32
+    wchar_t buf[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (n == 0 || n >= std::size(buf)) return {};
+    return std::filesystem::path(std::wstring(buf, n)).parent_path();
+#else
+    std::error_code ec;
+    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::filesystem::path() : exe.parent_path();
+#endif
+}
+
+// Folders FreeArc reads arc.groups and arc*.ini from (Files.hs,
+// configFilePlaces): the personal folder first (%APPDATA%\FreeArc on Windows,
+// ~/.FreeArc elsewhere), then the program's folder on Windows or /etc/FreeArc
+// on Unix. On Unix the program's folder is also searched, last, so a binary
+// built from source finds the arc.groups copied next to it.
+std::vector<std::filesystem::path> config_dirs()
+{
+    std::vector<std::filesystem::path> dirs;
+#ifdef _WIN32
+    if (const wchar_t* appdata = _wgetenv(L"APPDATA"); appdata != nullptr && *appdata != 0) {
+        dirs.push_back(std::filesystem::path(appdata) / "FreeArc");
+    }
+    if (auto dir = exe_dir(); !dir.empty()) dirs.push_back(dir);
+#else
+    if (const char* home = std::getenv("HOME"); home != nullptr && *home != 0) {
+        dirs.push_back(std::filesystem::path(home) / ".FreeArc");
+    }
+    dirs.push_back("/etc/FreeArc");
+    if (auto dir = exe_dir(); !dir.empty()) dirs.push_back(dir);
+#endif
+    return dirs;
+}
+
+std::vector<std::filesystem::path> config_places(const std::string& name)
+{
+    std::vector<std::filesystem::path> places;
+    for (const auto& dir : config_dirs()) places.push_back(dir / name);
+    return places;
+}
+
+// Case-insensitive '*'/'?' match, for "arc*.ini".
+bool name_matches(std::string_view pattern, std::string_view text)
+{
+    std::size_t p = 0, t = 0, star = std::string_view::npos, mark = 0;
+    auto low = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == '?' || low(pattern[p]) == low(text[t]))) {
+            ++p;
+            ++t;
+        } else if (p < pattern.size() && pattern[p] == '*') {
+            star = p++;
+            mark = t;
+        } else if (star != std::string_view::npos) {
+            p = star + 1;
+            t = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.size() && pattern[p] == '*') ++p;
+    return p == pattern.size();
+}
+
+// findFiles: a spec with a directory is used as is; otherwise every file
+// matching it in each config folder, a name found earlier hiding later ones.
+std::vector<std::filesystem::path> find_config_files(const std::string& spec)
+{
+    const std::filesystem::path given(spec);
+    if (given.has_parent_path()) return {given};
+    std::vector<std::filesystem::path> found;
+    std::vector<std::string> seen;
+    for (const auto& dir : config_dirs()) {
+        std::error_code ec;
+        std::vector<std::filesystem::path> here;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            const std::string name = entry.path().filename().string();
+            if (entry.is_regular_file(ec) && name_matches(spec, name)) here.push_back(entry.path());
+        }
+        std::sort(here.begin(), here.end());
+        for (const auto& path : here) {
+            std::string key = path.filename().string();
+            std::transform(key.begin(), key.end(), key.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+            seen.push_back(key);
+            found.push_back(path);
+        }
+    }
+    return found;
+}
+
+// The value of -mt: digits, or "", "=", "+", "-", "--" (Cmdline.hs).
+bool is_threads_option(std::string_view n)
+{
+    if (!n.empty() && n[0] == '=') n.remove_prefix(1);
+    if (n.empty() || n == "+" || n == "-" || n == "--") return true;
+    for (const char c : n) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
 
 void install_interrupt_cleanup()
 {
@@ -452,11 +563,28 @@ static int run(int argc, char** argv)
         fa::AddOptions options;
         std::string cfg_file;
         bool method_given = false;
+        int threads = 0;
+        std::string type_methods;
         for (int i = 2; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg.rfind("-ma", 0) == 0 && arg != "-max") {
                 const std::string level = std::string(arg.substr(3));
-                options.detect_level = (level == "-") ? 0 : std::atoi(level.c_str());
+                // -ma, -ma+ : level from the preset; -ma- : off; -maN : level N.
+                std::string_view l = level;
+                if (!l.empty() && l[0] == '=') l.remove_prefix(1);
+                options.detect_level = (l.empty() || l == "+" || l == "--") ? -1
+                                       : (l == "-")                         ? 0
+                                                                            : std::atoi(std::string(l).c_str());
+            } else if (arg.rfind("-mt", 0) == 0 && is_threads_option(arg.substr(3))) {
+                // -mt<N>: threads, which also pick among the "(a|b||d)" preset
+                // alternatives; -mt, -mt+ and -mt-- mean "all cpus", -mt- one.
+                std::string_view n = arg.substr(3);
+                if (!n.empty() && n[0] == '=') n.remove_prefix(1);
+                threads = (n == "-") ? 1 : (n.empty() || n == "+" || n == "--") ? 0
+                                                                                 : std::atoi(std::string(n).c_str());
+            } else if (arg.rfind("-m$", 0) == 0 && arg.find('=') != std::string_view::npos) {
+                // -m$type=method: a compressor for one file type.
+                type_methods += "/" + std::string(arg.substr(2));
             } else if (arg.rfind("-m", 0) == 0 && arg.size() > 2) {
                 options.method = std::string(arg.substr(2));
                 method_given = true;
@@ -503,30 +631,36 @@ static int run(int argc, char** argv)
                          command.data());
             return 2;
         }
-        if (!method_given) options.method = "lzma";
+        // Without -m, FreeArc uses preset 4 (aDEFAULT_COMPRESSOR in Options.hs).
+        if (!method_given) options.method = "4";
+        options.method += type_methods;
 
         // File classes and method definitions: arc.groups orders/classifies the
         // input files, arc.ini (optional) overrides the built-in presets.
         static fa::FileClasses classes;
         static fa::MethodTable table;
         std::string error;
-        const std::string config_file = cfg_file.empty() ? "arc.ini" : cfg_file;
-        for (const char* candidate : {"arc.groups", "data/arc.groups"}) {
-            if (std::filesystem::exists(candidate)) {
-                if (!classes.load(candidate, error)) {
+        // Where FreeArc looks: the personal folder, then the program's folder
+        // (Windows) or /etc/FreeArc (Unix); see config_places().
+        for (const auto& candidate : config_places("arc.groups")) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(candidate, ec)) continue;
+            if (!classes.load(candidate, error)) {
+                std::fprintf(stderr, "arc-ex: warning: %s\n", error.c_str());
+            }
+            break;
+        }
+        // -cfg: a path is used as given; a bare name or mask (default arc*.ini) is
+        // looked for in the same places; -cfg- disables it.
+        if (cfg_file != "-") {
+            const std::string spec = cfg_file.empty() ? "arc*.ini" : cfg_file;
+            for (const auto& ini : find_config_files(spec)) {
+                if (!table.load_ini(ini, error)) {
                     std::fprintf(stderr, "arc-ex: warning: %s\n", error.c_str());
                 }
-                break;
             }
         }
-        for (const std::string& candidate : {config_file}) {
-            if (std::filesystem::exists(candidate)) {
-                if (!table.load_ini(candidate, error)) {
-                    std::fprintf(stderr, "arc-ex: warning: %s\n", error.c_str());
-                }
-                break;
-            }
-        }
+        if (threads > 0) table.set_cpus(threads);
         options.table = &table;
         options.classes = &classes;
 

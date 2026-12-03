@@ -159,3 +159,22 @@ needed.
 Kept in [`docs/COMPAT.md`](COMPAT.md#known-067-bugs-that-freearc-ex-fixes), with
 severity and milestone. The full survey is PArc's
 `/mnt/OSR_D6/PArc/docs/BUGS-FREEARC.md` (GPLv2, reusable with attribution).
+
+## Presets parity (2026-12-02)
+
+- The old preset table was a simplified copy: `#` lines could override
+  specific ones, `b`/`t` forms and cpu alternatives were missing. It is now the
+  verbatim `Compression.hs` table with its resolution order.
+- `arc.exe` reads `arc.groups` from its own folder (personal dir first), never
+  from the current directory; tests that compare against it copy `Arc.exe` and
+  `arc.groups` into a private folder.
+- The stored method text is the purified canonical form (`rep:c256` must not
+  be written).
+- GRZip's `LZP_AllocHashTable` sized pointers as 4 bytes: compression
+  segfaulted on 64-bit. Fixed in `src/codecs/GRZip/LZP.c` (format unchanged).
+- `std::filesystem::is_symlink` does not see Windows reparse points under
+  MinGW's libstdc++: atomic writes resolve them with `GetFinalPathNameByHandleW`
+  (verified with `mklink` on win10). Wine shows Unix symlinks as plain files,
+  so the symlink case of `atomic_update` is skipped there.
+- Cross-built shell tests run through `CMAKE_CROSSCOMPILING_EMULATOR` via a
+  generated `arc-ex-run` wrapper: this host has no wine binfmt.

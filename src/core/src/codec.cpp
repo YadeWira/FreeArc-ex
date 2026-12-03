@@ -4,12 +4,16 @@
 
 #include <climits>
 #include <string>
+#include <vector>
 
 // The legacy library exposes these two entry points with C linkage.
 extern "C" {
 int DecompressMem(char* method, void* input, int inputSize, void* output, int outputSize);
 int CompressMem(char* method, void* input, int inputSize, void* output, int outputSize);
 int LimitDictionary(char* in_method, std::size_t dict, char* out_method);
+int CanonizeCompressionMethod(char* in_method, char* out_method, int purify);
+int CompressionService(char* method, char* what, int param, void* data, void* callback);
+std::size_t GetBlockSize(char* method);
 }
 
 namespace fa {
@@ -154,6 +158,58 @@ bool codec_limit_dictionary(const std::string& method, std::uint64_t dict, std::
         start = end + 1;
     }
     return true;
+}
+
+
+std::string codec_canonize(const std::string& method, bool purify)
+{
+    // Stage by stage, as Compression.hs's decode_one_method does; a stage the
+    // engine does not parse (storing, fake methods) is kept as written.
+    std::string output;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t end = method.find('+', start);
+        const std::string stage =
+            method.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        std::vector<char> in(stage.begin(), stage.end());
+        in.push_back('\0');
+        std::vector<char> out(4096);
+        const bool ok = CanonizeCompressionMethod(in.data(), out.data(), purify ? 1 : 0) >= 0;
+        if (!output.empty()) output += '+';
+        output += ok ? std::string(out.data()) : stage;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return output;
+}
+
+
+bool codec_is_very_fast(const std::string& method)
+{
+    // isVeryFastCompressor: a single stage that answers "VeryFast?" (tor:1..4,
+    // lzp with a small hash).
+    if (method.find('+') != std::string::npos) return false;
+    std::vector<char> in(method.begin(), method.end());
+    in.push_back('\0');
+    char what[] = "VeryFast?";
+    return CompressionService(in.data(), what, 0, nullptr, nullptr) == 1;
+}
+
+
+bool codec_is_non_solid(const std::string& stage)
+{
+    std::vector<char> in(stage.begin(), stage.end());
+    in.push_back('\0');
+    char what[] = "nosolid?";
+    return CompressionService(in.data(), what, 0, nullptr, nullptr) == 1;
+}
+
+
+std::uint64_t codec_block_size(const std::string& stage)
+{
+    std::vector<char> in(stage.begin(), stage.end());
+    in.push_back('\0');
+    return GetBlockSize(in.data());
 }
 
 

@@ -67,6 +67,30 @@ std::string last_error_text()
 
 std::filesystem::path resolve_target(const std::filesystem::path& target)
 {
+#ifdef _WIN32
+    // libstdc++ on Windows does not report reparse points as symlinks: ask the
+    // system for the final path of a linked archive instead.
+    const DWORD attrs = GetFileAttributesW(target.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        HANDLE h = CreateFileW(target.c_str(), 0,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            wchar_t buf[kPathMax];
+            const DWORD n = GetFinalPathNameByHandleW(h, buf, kPathMax, FILE_NAME_NORMALIZED);
+            CloseHandle(h);
+            if (n > 0 && n < kPathMax) {
+                std::wstring final_path(buf, n);
+                if (final_path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+                    final_path = L"\\\\" + final_path.substr(8);
+                } else if (final_path.rfind(L"\\\\?\\", 0) == 0) {
+                    final_path = final_path.substr(4);
+                }
+                return std::filesystem::path(final_path);
+            }
+        }
+    }
+#endif
     std::error_code ec;
     if (std::filesystem::is_symlink(std::filesystem::symlink_status(target, ec))) {
         const auto resolved = std::filesystem::canonical(target, ec);

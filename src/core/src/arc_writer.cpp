@@ -5,15 +5,18 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <tuple>
 
 #include "fa/arc.h"
 #include "fa/atomic_file.h"
 #include "fa/codec.h"
 #include "fa/crc32.h"
 #include "fa/crypto.h"
+#include "fa/detect.h"
 #include "fa/format.h"
 
 #include "fa/method.h"
+#include "fa/preset.h"
 #include "fa/vint.h"
 
 namespace fa {
@@ -319,6 +322,78 @@ bool write_archive(const std::filesystem::path& archive, std::vector<NewEntry> e
     return write_entries(archive, std::move(entries), preserved, options, error);
 }
 
+// A method chain as its list of stages (Haskell compares compressors as lists).
+static std::vector<std::string> split_stages(const std::string& method)
+{
+    std::vector<std::string> stages;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t end = method.find('+', start);
+        stages.push_back(method.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return stages;
+}
+
+// The original's file order for a new solid archive (ArhiveFileList.hs,
+// sort_files with aDEFAULT_SOLID_SORT_ORDER = "gerpn"): directories first, then
+// files by arc.groups group, extension, directory and name. ('r', the
+// similarity reorder, is not applied: it changes the order within a group,
+// not the blocks.) Sorting is off with -s-, with -m0, and when the main
+// compressor is a single very fast method, as in Cmdline.hs.
+static void sort_for_solid(std::vector<Entry>& entries, const AddOptions& options)
+{
+    if (options.solid.size() == 1 && options.solid[0].kind == SolidRule::Kind::None) return;
+    if (options.table == nullptr) return;
+    const auto chains = options.table->decode(options.method);
+    const auto main = chains.find("");
+    if (main == chains.end() || main->second == "storing" || main->second == "0" ||
+        codec_is_very_fast(codec_canonize(main->second))) {
+        return;
+    }
+    auto extension = [](const std::string& name) {
+        const std::size_t slash = name.find_last_of('/');
+        const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+        const std::size_t dot = base.find_last_of('.');
+        std::string ext = dot == std::string::npos ? std::string() : base.substr(dot + 1);
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return ext;
+    };
+    auto dir_and_base = [](const std::string& name) {
+        const std::size_t slash = name.find_last_of('/');
+        return slash == std::string::npos
+                   ? std::make_pair(std::string(), name)
+                   : std::make_pair(name.substr(0, slash), name.substr(slash + 1));
+    };
+    struct Key {
+        bool file;
+        std::size_t group;
+        std::string ext, dir, base;
+    };
+    std::vector<Key> keys(entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto [dir, base] = dir_and_base(entries[i].name);
+        keys[i] = {!entries[i].is_dir,
+                   options.classes != nullptr ? options.classes->group_index(entries[i].name) : 0,
+                   extension(entries[i].name), dir, base};
+    }
+    std::vector<std::size_t> order(entries.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        const Key& x = keys[a];
+        const Key& y = keys[b];
+        if (x.file != y.file) return !x.file;  // directories first, in their order
+        if (!x.file) return false;
+        return std::tie(x.group, x.ext, x.dir, x.base) < std::tie(y.group, y.ext, y.dir, y.base);
+    });
+    std::vector<Entry> sorted;
+    sorted.reserve(entries.size());
+    for (const auto i : order) sorted.push_back(std::move(entries[i]));
+    entries = std::move(sorted);
+}
+
 bool create_archive(const std::filesystem::path& archive,
                     const std::vector<std::filesystem::path>& inputs, const AddOptions& options,
                     std::string& error)
@@ -337,6 +412,7 @@ bool create_archive(const std::filesystem::path& archive,
         error = "nothing to add";
         return false;
     }
+    sort_for_solid(entries, options);
     return write_entries(archive, std::move(entries), {}, options, error);
 }
 
@@ -374,32 +450,41 @@ static bool write_entries(const std::filesystem::path& archive, std::vector<Entr
     // Resolve the method for each entry: directories carry no data and go to a
     // storing block; files are classified (arc.groups) and the preset or name is
     // expanded for that class.
+    // The method is decoded once into one chain per file type (Compression.hs);
+    // a type without its own chain uses the default one.
+    const std::map<std::string, std::string> chains =
+        options.table != nullptr ? options.table->decode(options.method)
+                                 : std::map<std::string, std::string>{{"", options.method}};
+    // File types: arc.groups, refined by FreeArc's content detection (-ma).
+    std::vector<std::string> types;
+    for (const auto& [type, chain] : chains) {
+        if (!type.empty()) types.push_back(type);
+    }
+    std::vector<DetectInput> detect_inputs;
+    std::vector<std::size_t> detect_index;  // entry -> position in detect_inputs
+    detect_index.assign(entries.size(), 0);
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].is_dir) continue;
+        detect_index[i] = detect_inputs.size();
+        detect_inputs.push_back({entries[i].name,
+                                 options.classes != nullptr ? options.classes->classify(entries[i].name)
+                                                            : std::string("$binary"),
+                                 entries[i].data.data(), entries[i].data.size()});
+    }
+    const int detect_level =
+        options.detect_level >= 0 ? options.detect_level : default_detect_level(options.method);
+    const std::vector<std::string> file_types = detect_file_types(detect_inputs, types, detect_level);
+
     std::vector<std::string> method_of(entries.size());
     for (std::size_t i = 0; i < entries.size(); ++i) {
         if (entries[i].is_dir) {
             method_of[i] = "storing";
             continue;
         }
-        std::string cls =
-            options.classes != nullptr ? options.classes->classify(entries[i].name) : "$obj";
-        if (cls == "$obj" && options.detect_level > 0 && !entries[i].data.empty()) {
-            // -ma: without a name match, look at the first block of the file;
-            // printable bytes with no NUL are treated as text.
-            const std::size_t sample = std::min<std::size_t>(entries[i].data.size(), 8192);
-            std::size_t printable = 0;
-            bool has_nul = false;
-            for (std::size_t k = 0; k < sample; ++k) {
-                const unsigned char c = entries[i].data[k];
-                if (c == 0) has_nul = true;
-                if (c == 9 || c == 10 || c == 13 || (c >= 32 && c < 127) || c >= 128) ++printable;
-            }
-            if (!has_nul && printable * 100 >= sample * 95) cls = "$text";
-        }
-        if (options.table != nullptr) {
-            method_of[i] = options.table->resolve(options.method, cls);
-        } else {
-            method_of[i] = options.method;
-        }
+        const std::string& cls = file_types[detect_index[i]];
+        auto chain = chains.find(cls);
+        if (chain == chains.end()) chain = chains.find("");
+        method_of[i] = chain != chains.end() ? codec_canonize(chain->second) : std::string("storing");
         if (method_of[i] == "0") method_of[i] = "storing";
         if (!codec_method_supported(method_of[i])) {
             error = "the preset resolves to '" + method_of[i] + "' for '" + entries[i].name +
@@ -510,6 +595,17 @@ static bool write_entries(const std::filesystem::path& archive, std::vector<Entr
                     }
                     break;
                 }
+                case SolidRule::Kind::BlockSize: {
+                    // groupLen (<size): files while the running total stays below.
+                    std::uint64_t sum = 0;
+                    n = 0;
+                    for (std::size_t i = start; i < indices.size(); ++i) {
+                        sum += entries[indices[i]].size;
+                        if (sum >= rule.value) break;
+                        ++n;
+                    }
+                    break;
+                }
                 case SolidRule::Kind::Ext: {
                     const std::string ext = extension_of(entries[indices[start]].name);
                     n = 0;
@@ -529,38 +625,95 @@ static bool write_entries(const std::filesystem::path& archive, std::vector<Entr
     const std::vector<SolidRule> rules =
         options.solid.empty() ? std::vector<SolidRule>{SolidRule{}} : options.solid;
 
-    std::size_t i = 0;
-    while (i < entries.size()) {
-        if (entries[i].is_dir) { ++i; continue; }
-
-        const auto preserved_it = preserved_at.find(i);
-        if (preserved_it != preserved_at.end()) {
-            const Preserved& old = preserved_blocks[preserved_it->second];
-            Block block;
-            block.method = old.method;
-            block.packed = old.packed;
-            block.entries = old.files;
-            block.preserved = true;
-            blocks.push_back(std::move(block));
-            i = old.files.back() + 1;
-            continue;
+    // Block-size limits of the codec itself (ArhiveFileList.hs, splitOneType):
+    // a non-solid first stage (tta/mm) gets one file per block; a chain that
+    // starts with dict, or a single block-sorting stage (grzip, lzp), gets
+    // blocks no larger than the codec's block (four times that below 8 MB).
+    auto codec_rules = [&](const std::string& method) {
+        std::vector<SolidRule> extra;
+        const std::string first = method.substr(0, method.find('+'));
+        if (codec_is_non_solid(first)) {
+            extra.push_back({SolidRule::Kind::None, 0});
+            return extra;
         }
-
-        // New block: same method, as many files as the criteria allow, but stop
-        // before a preserved block so it can be emitted intact.
-        const std::string method = method_of[i];
-        std::vector<std::size_t> indices;
-        std::size_t j = i;
-        while (j < entries.size() && !entries[j].is_dir && method_of[j] == method &&
-               preserved_at.find(j) == preserved_at.end()) {
-            indices.push_back(j);
-            ++j;
+        const bool dict_first = first.rfind("dict", 0) == 0 &&
+                                (first.size() == 4 || first[4] == ':');
+        const bool single = method.find('+') == std::string::npos;
+        if (dict_first || single) {
+            std::uint64_t bs = codec_block_size(first);
+            if (bs > 0) {
+                if (bs <= (8u << 20)) bs *= 4;
+                extra.push_back({SolidRule::Kind::BlockSize, bs});
+            }
         }
-        const std::size_t len = chunk_len(rules, indices, 0);
-        std::vector<std::size_t> chunk(indices.begin(),
-                                       indices.begin() + static_cast<std::ptrdiff_t>(len));
-        i += len;
-        add_block(method, std::move(chunk));
+        return extra;
+    };
+
+    if (preserved_blocks.empty()) {
+        // New archive (or nothing reusable): every file compressed with the
+        // same method forms one sequence, the sequences ordered by method
+        // (sort_and_groupOn), and each is cut into solid blocks by -s and by
+        // the codec's own block size.
+        std::vector<std::string> methods;
+        for (std::size_t k = 0; k < entries.size(); ++k) {
+            if (!entries[k].is_dir && !consumed[k] &&
+                std::find(methods.begin(), methods.end(), method_of[k]) == methods.end()) {
+                methods.push_back(method_of[k]);
+            }
+        }
+        std::sort(methods.begin(), methods.end(), [](const std::string& a, const std::string& b) {
+            return split_stages(a) < split_stages(b);
+        });
+        for (const auto& method : methods) {
+            std::vector<std::size_t> indices;
+            for (std::size_t k = 0; k < entries.size(); ++k) {
+                if (!entries[k].is_dir && !consumed[k] && method_of[k] == method) indices.push_back(k);
+            }
+            std::vector<SolidRule> method_rules = rules;
+            for (const auto& r : codec_rules(method)) method_rules.push_back(r);
+            std::size_t start = 0;
+            while (start < indices.size()) {
+                const std::size_t len = chunk_len(method_rules, indices, start);
+                add_block(method, std::vector<std::size_t>(
+                                      indices.begin() + static_cast<std::ptrdiff_t>(start),
+                                      indices.begin() + static_cast<std::ptrdiff_t>(start + len)));
+                start += len;
+            }
+        }
+    } else {
+        std::size_t i = 0;
+        while (i < entries.size()) {
+            if (entries[i].is_dir) { ++i; continue; }
+
+            const auto preserved_it = preserved_at.find(i);
+            if (preserved_it != preserved_at.end()) {
+                const Preserved& old = preserved_blocks[preserved_it->second];
+                Block block;
+                block.method = old.method;
+                block.packed = old.packed;
+                block.entries = old.files;
+                block.preserved = true;
+                blocks.push_back(std::move(block));
+                i = old.files.back() + 1;
+                continue;
+            }
+
+            // New block: same method, as many files as the criteria allow, but stop
+            // before a preserved block so it can be emitted intact.
+            const std::string method = method_of[i];
+            std::vector<std::size_t> indices;
+            std::size_t j = i;
+            while (j < entries.size() && !entries[j].is_dir && method_of[j] == method &&
+                   preserved_at.find(j) == preserved_at.end()) {
+                indices.push_back(j);
+                ++j;
+            }
+            const std::size_t len = chunk_len(rules, indices, 0);
+            std::vector<std::size_t> chunk(indices.begin(),
+                                           indices.begin() + static_cast<std::ptrdiff_t>(len));
+            i += len;
+            add_block(method, std::move(chunk));
+        }
     }
 
     // The directory block always goes first, as in the original.
@@ -602,7 +755,7 @@ static bool write_entries(const std::filesystem::path& archive, std::vector<Entr
         if (!codec_limit_dictionary(block.method, dict, limited, error)) return false;
         block.method = limited;
         std::string to_compress = block.method;
-        std::string to_store = block.method;
+        std::string to_store = codec_canonize(block.method, true);
         if (password_is_set()) {
             std::string with_key;
             std::string stored;

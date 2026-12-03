@@ -28,7 +28,8 @@ struct NewEntry {
 //   (empty) all together, "-" one file per block, "10m" by size, "100f" by
 //   count, "e" by extension. Several criteria can be combined ("e100f10m").
 struct SolidRule {
-    enum class Kind { All, None, Files, Size, Ext } kind = Kind::All;
+    // BlockSize: a codec limit (files while the running total stays below).
+    enum class Kind { All, None, Files, Size, Ext, BlockSize } kind = Kind::All;
     std::uint64_t value = 0;  // files or bytes
 };
 
@@ -39,7 +40,7 @@ struct AddOptions {
     std::vector<SolidRule> solid{SolidRule{}};  // default: one block per method
     bool header_encryption = false;             // -hp: also encrypt the header and directory
     int path_mode = 0;                           // -ep: 0 full path, 9 basename, N strip N dirs
-    int detect_level = 1;                        // -ma: 0 name only, 1+ content fallback
+    int detect_level = -1;                       // -ma level (0..9); -1: from the preset, as FreeArc
     std::string archive_prefix;                  // -ap: base directory inside the archive
     std::string encryption_algorithm = "aes";    // -ae
     std::string directory_method;                // -dm: compressor for the directory block
