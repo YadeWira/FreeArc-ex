@@ -152,3 +152,10 @@ if(FA_WINE AND EXISTS "${FA_ARC_ORACLE_DEFAULT}")
                      ${FA_ARC_EX} ${FA_ARC_ORACLE_DEFAULT} ${FA_WINE}
                      ${PROJECT_SOURCE_DIR}/data/arc.groups)
 endif()
+
+# File arguments: masks, -r and folders expand as in arc.exe (FileInfo.hs).
+add_test(NAME wildcards
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/wildcards.sh ${FA_ARC_EX})
+if(WIN32)
+    set_tests_properties(wildcards PROPERTIES ENVIRONMENT FA_TARGET_WINDOWS=1)
+endif()

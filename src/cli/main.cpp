@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -253,6 +254,133 @@ bool matches_any(const std::vector<std::string>& masks, const std::string& name)
     return false;
 }
 
+// FreeArc's mask match (Utils.hs, compile_RE): '*' any run, '?' one char;
+// case-insensitive on Windows only (Files.hs, filenameLower).
+template <typename Char>
+bool mask_match(const std::basic_string<Char>& pattern, const std::basic_string<Char>& text)
+{
+    std::size_t p = 0, t = 0, star = std::basic_string<Char>::npos, mark = 0;
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == Char('?') || pattern[p] == text[t])) {
+            ++p;
+            ++t;
+        } else if (p < pattern.size() && pattern[p] == Char('*')) {
+            star = p++;
+            mark = t;
+        } else if (star != std::basic_string<Char>::npos) {
+            p = star + 1;
+            t = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.size() && pattern[p] == Char('*')) ++p;
+    return p == pattern.size();
+}
+
+bool name_matches_mask(const std::filesystem::path& mask, const std::filesystem::path& name)
+{
+#ifdef _WIN32
+    auto lower = [](std::wstring s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return std::towlower(c); });
+        return s;
+    };
+    return mask_match(lower(mask.wstring()), lower(name.wstring()));
+#else
+    return mask_match(mask.native(), name.native());
+#endif
+}
+
+bool has_wildcards(const std::string& spec)
+{
+    return spec.find_first_of("*?") != std::string::npos;
+}
+
+// Expands the file arguments of a/u/f the way FreeArc does (FileInfo.hs,
+// find_filter_and_process_files): a directory is added whole; otherwise the
+// last component is a mask over the files of its (literal) directory, searched
+// in subdirectories too with -r. "*" alone adds only the files of the folder,
+// or everything (folders included) with -r. A plain name without -r is passed
+// on as given, so a missing file is still an error.
+std::vector<std::filesystem::path> expand_filespecs(const std::vector<std::string>& specs,
+                                                    bool recursive)
+{
+    namespace fs = std::filesystem;
+    std::vector<fs::path> out;
+    for (const auto& spec : specs) {
+        std::error_code ec;
+        const bool trailing_slash = !spec.empty() && (spec.back() == '/' || spec.back() == '\\');
+        fs::path path(spec);
+        if (trailing_slash || fs::is_directory(path, ec)) {
+            std::string dir = spec;
+            while (dir.size() > 1 && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+            out.emplace_back(dir);
+            continue;
+        }
+        if (!has_wildcards(spec) && !recursive) {
+            out.push_back(path);
+            continue;
+        }
+        const fs::path dir = path.parent_path();
+        const fs::path mask = path.filename();
+        const fs::path root = dir.empty() ? fs::path(".") : dir;
+        const bool everything = mask == fs::path("*");
+        std::vector<fs::path> found;
+        // Walk `root` (and, with -r, its subfolders) in name order.
+        std::vector<fs::path> pending{fs::path()};
+        while (!pending.empty()) {
+            const fs::path rel = pending.back();
+            pending.pop_back();
+            std::vector<fs::directory_entry> children;
+            for (const auto& child : fs::directory_iterator(root / rel, ec)) children.push_back(child);
+            if (ec) continue;
+            std::sort(children.begin(), children.end());
+            std::vector<fs::path> subdirs;
+            for (const auto& child : children) {
+                std::error_code cec;
+                const fs::path name = child.path().filename();
+                const fs::path item = dir.empty() ? rel / name : dir / rel / name;
+                if (child.is_directory(cec)) {
+                    if (everything && recursive) {
+                        found.push_back(item);  // added whole, folder entry included
+                    } else if (recursive && !child.is_symlink(cec)) {
+                        subdirs.push_back(rel / name);
+                    }
+                } else if (child.is_regular_file(cec) &&
+                           (everything || name_matches_mask(mask, name))) {
+                    found.push_back(item);
+                }
+            }
+            for (auto it = subdirs.rbegin(); it != subdirs.rend(); ++it) pending.push_back(*it);
+        }
+        out.insert(out.end(), found.begin(), found.end());
+    }
+
+    // Each file once: drop repeats and files inside a folder that is added whole.
+    std::vector<fs::path> unique;
+    std::vector<std::string> seen;
+    std::vector<std::string> whole_dirs;
+    for (const auto& p : out) {
+        std::error_code ec;
+        if (fs::is_directory(p, ec)) whole_dirs.push_back(p.lexically_normal().generic_string());
+    }
+    for (const auto& p : out) {
+        const std::string key = p.lexically_normal().generic_string();
+        if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+        bool inside = false;
+        for (const auto& d : whole_dirs) {
+            if (key.size() > d.size() && key.compare(0, d.size(), d) == 0 && key[d.size()] == '/') {
+                inside = true;
+                break;
+            }
+        }
+        if (inside) continue;
+        seen.push_back(key);
+        unique.push_back(p);
+    }
+    return unique;
+}
+
 constexpr const char* kProgram = "FreeArc-ex";
 constexpr const char* kVersion = "0.1.0";
 constexpr const char* kCompatibleWith = "FreeArc 0.67.1";
@@ -283,6 +411,9 @@ void print_usage(std::FILE* out)
                  "  t        test archive integrity (per-file CRCs)\n"
                  "  x        extract archive\n"
                  "             -dpDIR   extract into DIR (default: current directory)\n"
+                 "\n"
+                 "Files for a/u/f: names, folders (added whole) or masks with * and ?\n"
+                 "(default: *); -r also searches subfolders.\n"
                  "\n"
                  "General options:\n"
                  "  -h, --help       show this help\n"
@@ -560,6 +691,8 @@ static int run(int argc, char** argv)
         // a/u/f/d archive[.arc] path... [-mMETHOD]
         std::string archive;
         std::vector<std::filesystem::path> inputs;
+        std::vector<std::string> filespecs;
+        bool recursive = false;
         fa::AddOptions options;
         std::string cfg_file;
         bool method_given = false;
@@ -599,6 +732,8 @@ static int run(int argc, char** argv)
                 options.archive_prefix = std::string(arg.substr(3));
             } else if (arg.rfind("-cfg", 0) == 0) {
                 cfg_file = std::string(arg.substr(4));
+            } else if (arg == "-r" || arg == "--recursive") {
+                recursive = true;
             } else if (arg.rfind("-rr", 0) == 0) {
                 options.recovery = std::string(arg.substr(3));
                 options.recovery_present = true;
@@ -622,7 +757,21 @@ static int run(int argc, char** argv)
             } else if (archive.empty()) {
                 archive = std::string(arg);
             } else {
-                inputs.emplace_back(arg);
+                filespecs.emplace_back(arg);
+            }
+        }
+        if (command == "d") {
+            // d takes names (and masks) inside the archive, not disk files.
+            for (const auto& spec : filespecs) inputs.emplace_back(spec);
+        } else if (!archive.empty()) {
+            // a/u/f: with no file arguments FreeArc takes "*" (aDEFAULT_FILESPECS).
+            if (filespecs.empty()) filespecs.emplace_back("*");
+            inputs = expand_filespecs(filespecs, recursive);
+            if (inputs.empty()) {
+                std::fprintf(stderr, "arc-ex: warning: no files to %s, archive not %s\n",
+                             command == "a" ? "add" : "process",
+                             command == "a" ? "created" : "changed");
+                return kExitWarnings;
             }
         }
         if (archive.empty() || inputs.empty()) {

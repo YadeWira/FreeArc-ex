@@ -92,9 +92,12 @@ as each fix lands with its test.
   within 0.1%) and on real Windows 10. `arc.groups`/`arc*.ini` are looked up
   where FreeArc looks: `%APPDATA%\FreeArc` or `~/.FreeArc`, then the exe's
   folder (Windows) or `/etc/FreeArc`; `-cfg-` disables them.
-- **Known gap: wildcards in `a`/`u`**: file arguments are taken literally, so
-  `arc-ex a x.arc *` works where the shell expands `*` (Linux) but fails on
-  Windows (`cannot stat '*'`), where `arc.exe` expands masks itself. Pending.
+- **File arguments** of `a`/`u`/`f` expand as in `arc.exe` (`FileInfo.hs`):
+  `*` and `?` in the last component, over its literal folder; `-r` searches
+  subfolders; a folder is added whole; no arguments means `*`; masks are
+  case-insensitive on Windows only. Verified case by case against `arc.exe`
+  (`tests/integration/wildcards.sh`). One deliberate difference: a plain name
+  that does not exist is an error, where `arc.exe` skips it silently.
 - **Solid blocks**: `-s` (all together), `-s-` (one file per block), `-s<N>f`
   (by count), `-s<SIZE>` (`k`/`m`/`g`), `-se` (by extension) and combinations
   such as `-se10f1m`. Directories always go to their own storing block, as the
