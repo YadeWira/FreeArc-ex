@@ -98,6 +98,13 @@ as each fix lands with its test.
   case-insensitive on Windows only. Verified case by case against `arc.exe`
   (`tests/integration/wildcards.sh`). One deliberate difference: a plain name
   that does not exist is an error, where `arc.exe` skips it silently.
+- **Known gap: codec threads and memory limits.** The engine never calls
+  `SetCompressionThreads`, so `4x4`, `grzip`, `lzma` and the rest run on one
+  thread (`arc.exe` uses `-mt` or the cpu count). Turning threads on needs
+  `limit_compression` first (`ArcCreate.hs`: the chain is fitted to the
+  available memory and `-lc`, which lowers `4x4`'s thread count): without it,
+  `-m5` on 3+ cpus runs one PPMd per thread and the 32-bit PPMd heaps do not fit
+  below 4 GiB (codec error -5). Output bytes do not depend on the thread count.
 - **Solid blocks**: `-s` (all together), `-s-` (one file per block), `-s<N>f`
   (by count), `-s<SIZE>` (`k`/`m`/`g`), `-se` (by extension) and combinations
   such as `-se10f1m`. Directories always go to their own storing block, as the

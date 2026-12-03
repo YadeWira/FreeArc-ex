@@ -178,3 +178,18 @@ severity and milestone. The full survey is PArc's
   so the symlink case of `atomic_update` is skipped there.
 - Cross-built shell tests run through `CMAKE_CROSSCOMPILING_EMULATOR` via a
   generated `arc-ex-run` wrapper: this host has no wine binfmt.
+
+## Codec threads and GRZip blocks (2026-12-02)
+
+- `CompressionThreads` defaults to 1 in `CompressionLibrary.cpp`; `arc.exe` sets
+  it in `Cmdline.hs` (`setCompressionThreads (-mt ||| getProcessorsCount)`) for
+  every command. With it set, `-m2` on 24 MB of enwik8 went from 1.58 s to
+  0.61 s with the same bytes, but `4x4:...:ppmd` (`-m5` text, 3+ cpus) failed
+  with error -5: each PPMd thread needs its own heap below 4 GiB and
+  `fa_alloc_low` only tries 0x10000000. `arc.exe` avoids it through
+  `limit_compression` (memory limit and `-lc`), not ported yet. Reverted.
+- On text with several 8 MB GRZip blocks, `arc.exe` writes ~1% more than
+  arc-ex with the same method string (enwik8 `-m2`: 26,831,689 vs 26,576,090).
+  One block gives the same bytes; the difference is how the input reaches
+  GRZip's `read` callback (a short read makes a shorter block). Both decode
+  each other's archives.
