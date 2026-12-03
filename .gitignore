@@ -13,3 +13,5 @@ tests/corpus/data/
 
 packaging/windows/stage/
 packaging/windows/output/
+credenciales.md
+handoff.md

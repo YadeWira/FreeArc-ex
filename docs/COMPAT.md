@@ -59,7 +59,7 @@ as each fix lands with its test.
 
 | # | problem | severity | status |
 |---|---|---|---|
-| 1 | Cancelling an update leaves a half-written archive in place of the original | high | pending (M2) |
+| 1 | Cancelling an update leaves a half-written archive in place of the original | high | fixed: archives (and `r` output) are written to a temporary file next to the target, flushed and renamed over it; a failed or interrupted write keeps the original and removes the temporary (Ctrl+C included). Test: `tests/integration/atomic_update.sh` |
 | 2 | Paths over 260 characters are skipped silently (and with `-d` they are still deleted) | high | pending (M2) |
 | 3 | 2012 LZ4 with CVE-2014-4611 | high | pending (M4) |
 | 4 | PPMd/GRZip/TTA/REP with 32-bit assumptions | high | partially: GRZip/TTA/MM/REP work on 64-bit with this engine; PPMd still truncated (guarded) |

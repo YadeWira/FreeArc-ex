@@ -123,3 +123,7 @@ if(FA_WINE_SOLID AND EXISTS "${FA_ARC_ORACLE_SOLID}")
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/update_parity.sh
                      $<TARGET_FILE:arc-ex> ${FA_ARC_ORACLE_SOLID} ${FA_WINE_SOLID})
 endif()
+
+# COMPAT #1: a failed update keeps the original archive intact.
+add_test(NAME atomic_update
+         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/integration/atomic_update.sh $<TARGET_FILE:arc-ex>)

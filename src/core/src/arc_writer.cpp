@@ -7,6 +7,7 @@
 #include <map>
 
 #include "fa/arc.h"
+#include "fa/atomic_file.h"
 #include "fa/codec.h"
 #include "fa/crc32.h"
 #include "fa/crypto.h"
@@ -801,17 +802,13 @@ static bool write_entries(const std::filesystem::path& archive, std::vector<Entr
         make_descriptor(kFooterBlock, "storing", footer_data.size(), footer_data.size(),
                         crc32(footer_data.data(), footer_data.size()));
 
-    std::ofstream out(archive, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        error = "cannot create '" + archive.string() + "'";
-        return false;
-    }
-    auto write_bytes = [&out](const std::vector<std::uint8_t>& bytes) {
-        if (!bytes.empty()) {
-            out.write(reinterpret_cast<const char*>(bytes.data()),
-                      static_cast<std::streamsize>(bytes.size()));
-        }
-        return static_cast<bool>(out);
+    // Write next to the archive and rename over it only once everything is on
+    // disk: a cancelled or failed update keeps the original archive intact.
+    AtomicFile out;
+    if (!out.open(archive, error)) return false;
+    std::string write_error;
+    auto write_bytes = [&out, &write_error](const std::vector<std::uint8_t>& bytes) {
+        return bytes.empty() || out.write(bytes.data(), bytes.size(), write_error);
     };
 
     bool ok = write_bytes(header_stored) && write_bytes(header_descr);
@@ -833,14 +830,10 @@ static bool write_entries(const std::filesystem::path& archive, std::vector<Entr
                                                crc32(rec_crcs.data(), rec_crcs.size())));
     }
     if (!ok || !write_bytes(footer_data) || !write_bytes(footer_descr)) {
-        error = "write error on '" + archive.string() + "'";
+        error = write_error;
         return false;
     }
-    out.close();
-    if (!out) {
-        error = "write error on '" + archive.string() + "'";
-        return false;
-    }
+    if (!out.commit(error)) return false;
     return true;
 }
 

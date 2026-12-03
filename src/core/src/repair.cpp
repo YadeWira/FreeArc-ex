@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "fa/arc.h"
+#include "fa/atomic_file.h"
 #include "fa/crc32.h"
 #include "fa/vint.h"
 
@@ -184,15 +185,9 @@ bool repair_archive(const std::filesystem::path& archive, const std::filesystem:
         ++result.repaired;
     }
 
-    std::ofstream out(output, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        error = "cannot write '" + output.string() + "'";
-        return false;
-    }
-    out.write(reinterpret_cast<const char*>(data.data()),
-              static_cast<std::streamsize>(data.size()));
-    if (!out) {
-        error = "write error on '" + output.string() + "'";
+    AtomicFile out;
+    if (!out.open(output, error) || !out.write(data.data(), data.size(), error) ||
+        !out.commit(error)) {
         return false;
     }
     return true;

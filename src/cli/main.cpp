@@ -1,3 +1,4 @@
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -9,6 +10,7 @@
 
 #include "fa/arc.h"
 #include "fa/arc_writer.h"
+#include "fa/atomic_file.h"
 #include "fa/crc32.h"
 #include "fa/format.h"
 #include "fa/preset.h"
@@ -19,7 +21,37 @@
 #include "fa/ops.h"
 #include "fa/lua.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
+
+// An interrupted run must not leave the archive's temporary file behind. The
+// archive itself is safe either way: it is only replaced once fully written.
+#ifdef _WIN32
+BOOL WINAPI on_console_event(DWORD)
+{
+    fa::remove_pending_temp_files();
+    return FALSE;  // let the default handler end the process as before
+}
+#else
+extern "C" void on_signal(int sig)
+{
+    fa::remove_pending_temp_files();
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+#endif
+
+void install_interrupt_cleanup()
+{
+#ifdef _WIN32
+    SetConsoleCtrlHandler(on_console_event, TRUE);
+#else
+    for (int sig : {SIGINT, SIGTERM, SIGHUP}) std::signal(sig, on_signal);
+#endif
+}
 
 // FreeArc's -s grammar: "" = all together, "-" = one file per block, "e" = by
 // extension, "100f" = 100 files, "10m"/"1mb" = by size. Tokens concatenate.
@@ -301,6 +333,7 @@ static int run(int argc, char** argv);
 
 int main(int argc, char** argv)
 {
+    install_interrupt_cleanup();
     std::string command_line;
     for (int i = 1; i < argc; ++i) {
         if (i > 1) command_line += ' ';
